@@ -1,6 +1,6 @@
-// client.c — Phase 3 client: shows a "$" prompt, sends every command to the server over
-// TCP and prints whatever the server sends back. "exit" or end of input (Ctrl-D) ends
-// only this client; the server keeps running for the others.
+// client.c: Phase 4 client. shows a ">>> " prompt, sends every command to the server
+// and prints the output as it arrives, until the server marks the end of the reply
+// with an empty message. "exit" or Ctrl-D ends only this client.
 
 #include <ctype.h>
 #include <errno.h>
@@ -18,7 +18,8 @@
 #include "net.h"
 #include "shell.h"
 
-// open a TCP connection to host:port. returns the socket file descriptor on success, -1 on failure (errno set).
+// open a TCP connection to host:port. returns the socket file descriptor on success,
+// -1 on failure (errno set).
 static int connect_to_server(const char *host, const char *port)
 {
     struct addrinfo hints, *results, *addr;
@@ -29,7 +30,8 @@ static int connect_to_server(const char *host, const char *port)
 
     int rc = getaddrinfo(host, port, &hints, &results);
     if (rc != 0) {
-        fprintf(stderr, "myshell: cannot resolve %s:%s: %s\n", host, port, gai_strerror(rc));
+        fprintf(stderr, "myshell: cannot resolve %s:%s: %s\n", host, port,
+                gai_strerror(rc));
         return -1;
     }
 
@@ -70,6 +72,51 @@ static int is_exit_line(const char *line)
     return sscanf(line, "%7s", word) == 1 && strcmp(word, "exit") == 0;
 }
 
+// what happened while waiting for the reply to one command
+enum
+{
+    REPLY_DONE   = 0,   // the whole reply arrived, show the next prompt
+    REPLY_CLOSED = 1,   // the server closed the connection
+    REPLY_FAILED = -1   // receive error, errno is set
+};
+
+// print one reply piece by piece as it arrives: a program on the server produces a
+// line per second and may be paused in between, so nothing is held back here. the
+// empty message ends the reply; a blank line then separates it from the next prompt.
+static int print_reply(int fd)
+{
+    size_t total = 0;
+    char   last  = '\n';
+
+    for (;;) {
+        char  *chunk;
+        size_t len;
+        int    got = recv_message(fd, &chunk, &len, MAX_MESSAGE);
+
+        if (got == 0)
+            return REPLY_CLOSED;
+        if (got < 0)
+            return REPLY_FAILED;
+        if (len == 0) {
+            free(chunk);
+            break;
+        }
+
+        fwrite(chunk, 1, len, stdout);
+        fflush(stdout);
+        last   = chunk[len - 1];
+        total += len;
+        free(chunk);
+    }
+
+    if (total > 0) {
+        if (last != '\n')
+            putchar('\n');
+        putchar('\n');
+    }
+    return REPLY_DONE;
+}
+
 int main(int argc, char *argv[])
 {
     if (argc > 3) {
@@ -91,8 +138,10 @@ int main(int argc, char *argv[])
     char line[MAX_LINE];
     int  status = EXIT_SUCCESS;
 
+    puts("Connected to a server");
+
     for (;;) {
-        fputs(PROMPT, stdout);
+        fputs(CLIENT_PROMPT, stdout);
         fflush(stdout);
 
         // end of input (Ctrl-D): closing the socket tells the server this client is gone,
@@ -111,13 +160,11 @@ int main(int argc, char *argv[])
             break;
         }
 
-        char  *reply;
-        size_t len;
-        int    got = recv_message(fd, &reply, &len, MAX_MESSAGE);
+        int got = print_reply(fd);
 
         // the server answers "exit" by closing this client's connection without a reply,
         // so a closed connection right after an exit command is the normal way to finish.
-        if (got == 0) {
+        if (got == REPLY_CLOSED) {
             if (is_exit_line(line)) {
                 puts("Disconnected from server.");
             } else {
@@ -126,14 +173,11 @@ int main(int argc, char *argv[])
             }
             break;
         }
-        if (got < 0) {
+        if (got == REPLY_FAILED) {
             shell_perror("recv");
             status = EXIT_FAILURE;
             break;
         }
-
-        fwrite(reply, 1, len, stdout);
-        free(reply);
     }
 
     close(fd);
