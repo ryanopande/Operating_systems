@@ -18,6 +18,16 @@
 // The prompt shown before every line is read
 #define PROMPT "$ "
 
+// prompt of the remote client, as shown in the Phase 4 screenshots
+#define CLIENT_PROMPT ">>> "
+
+// scheduler: quantum of a program's first turn and of every later turn (seconds)
+#define QUANTUM_FIRST 3
+#define QUANTUM_NEXT  7
+
+// scheduler: assumed burst of a program that does not say how long it runs (seconds)
+#define DEFAULT_BURST 5
+
 // Exit codes used by a child process that failed to execute
 
 #define EXIT_REDIRECT_FAILED 1   // could not open a redirection target 
