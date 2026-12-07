@@ -123,17 +123,22 @@ static void run_child(const Command *cmd, int in_fd, int out_fd, int in_pipeline
 }
 
 // wait for every child of the pipeline so the next prompt only appears after all of them
-// finished. returns the exit status of the last command, like a real shell.
-static int wait_for_children(const pid_t *pids, int count)
+// finished. returns the exit status of the last command, like a real shell. *missing
+// counts the children that exited because their program was not found or not runnable.
+static int wait_for_children(const pid_t *pids, int count, int *missing)
 {
     int last_status = 0;
 
+    *missing = 0;
     for (int i = 0; i < count; i++) {
         int status;
         if (waitpid(pids[i], &status, 0) < 0) {
             shell_perror("waitpid");
             continue;
         }
+        if (WIFEXITED(status) && (WEXITSTATUS(status) == EXIT_NOT_FOUND ||
+                                  WEXITSTATUS(status) == EXIT_CANNOT_EXEC))
+            (*missing)++;
         if (i == count - 1)
             last_status = status;
     }
@@ -149,7 +154,7 @@ static int wait_for_children(const pid_t *pids, int count)
 // of the pipe from the previous command becomes its stdin and a new pipe carries its
 // stdout to the next one. returns the last command's exit status, or -1 if a fork or
 // pipe call failed (children already started are still waited for).
-int execute_pipeline(const Pipeline *pl)
+int execute_pipeline_checked(const Pipeline *pl, int *missing)
 {
     pid_t pids[MAX_CMDS];
     int   nforked   = 0;
@@ -206,6 +211,14 @@ int execute_pipeline(const Pipeline *pl)
     if (prev_read != STDIN_FILENO)
         close(prev_read);
 
-    int status = wait_for_children(pids, nforked);
+    int status = wait_for_children(pids, nforked, missing);
     return failed ? -1 : status;
+}
+
+// the Phase 1 entry point: callers that only want the exit status
+int execute_pipeline(const Pipeline *pl)
+{
+    int missing;
+
+    return execute_pipeline_checked(pl, &missing);
 }
